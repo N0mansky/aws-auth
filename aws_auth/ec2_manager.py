@@ -6,6 +6,7 @@ import boto3
 import logging
 from typing import List, Dict, Any, Optional
 from botocore.exceptions import ClientError, NoCredentialsError
+from .aws_session import prepare_managed_profile, resolve_region, CLIENT_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +77,7 @@ class EC2Manager:
     
     def __init__(self, profile_name: Optional[str] = None):
         """Initialize EC2 manager with optional profile."""
-        self.profile_name = profile_name
+        self.profile_name = prepare_managed_profile(profile_name)
         self.session = None
         self.ec2_client = None
         self._initialize_session()
@@ -84,17 +85,9 @@ class EC2Manager:
     def _initialize_session(self) -> None:
         """Initialize boto3 session with profile."""
         try:
-            if self.profile_name and self.profile_name != 'default':
-                self.session = boto3.Session(profile_name=self.profile_name)
-            else:
-                from .credentials_manager import CredentialsManager
-                cm = CredentialsManager()
-                if cm.profile_exists('default'):
-                    self.session = boto3.Session(profile_name='default')
-                else:
-                    self.session = boto3.Session()
+            self.session = boto3.Session(profile_name=self.profile_name)
             
-            self.ec2_client = self.session.client('ec2')
+            self.ec2_client = self.session.client('ec2', region_name=resolve_region(None, self.session), config=CLIENT_CONFIG)
             logger.debug(f"EC2 client initialized with profile: {self.profile_name or 'default'}")
         except Exception as e:
             logger.error(f"Failed to initialize EC2 client: {e}")
@@ -104,17 +97,17 @@ class EC2Manager:
         """List all EC2 instances in the account."""
         try:
             if region:
-                ec2_client = self.session.client('ec2', region_name=region)
+                ec2_client = self.session.client('ec2', region_name=region, config=CLIENT_CONFIG)
             else:
                 ec2_client = self.ec2_client
             
-            response = ec2_client.describe_instances()
-            
             instances = []
-            for reservation in response['Reservations']:
-                for instance in reservation['Instances']:
-                    instance_info = self._format_instance_info(instance)
-                    instances.append(instance_info)
+            for response in ec2_client.get_paginator('describe_instances').paginate():
+                for reservation in response.get('Reservations', []):
+                    for instance in reservation.get('Instances', []):
+                        info = self._format_instance_info(instance)
+                        info['region'] = ec2_client.meta.region_name
+                        instances.append(info)
             
             # Sort by state (running first), then by name
             instances.sort(key=lambda x: (x['state'] != 'running', x['name'] or ''))
@@ -201,7 +194,8 @@ class EC2Manager:
         
         # Prepare SSM command
         cmd = ['aws', 'ssm', 'start-session', '--target', instance_id]
-        if self.profile_name and self.profile_name != 'default':
+        cmd.extend(['--region', instance.get('region') or resolve_region(None, self.session)])
+        if self.profile_name:
             cmd.extend(['--profile', self.profile_name])
         
         print(f"\n🔌 Connecting to {instance_name} via AWS SSM...")

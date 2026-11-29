@@ -1,11 +1,12 @@
-import os
 import logging
 import boto3
+from botocore import UNSIGNED
+from botocore.config import Config as ClientConfig
+from botocore.session import Session as BotocoreSession
 from datetime import datetime
 from typing import Dict, Any, List, Tuple, Optional, TYPE_CHECKING
 
 from .config import Config
-from .credentials_manager import CredentialsManager
 
 if TYPE_CHECKING:
     from .token_manager import TokenManager
@@ -18,20 +19,15 @@ def create_unauthenticated_client(service_name: str, region_name: str) -> Any:
     
     SSO operations use client registration and bearer access tokens, never
     AWS SigV4 profile credentials. If an invalid or deleted AWS_PROFILE is
-    present in the environment (e.g. after 'rm -rf ~/.aws*' or fresh install),
-    standard boto3.client() crashes with ProfileNotFound. This helper shields
-    client initialization from stale profile environment variables.
+    present in the environment, ordinary session creation can fail. Use an
+    unsigned isolated session so concurrent operations retain their profiles.
     """
-    saved_profile = os.environ.pop("AWS_PROFILE", None)
-    saved_default = os.environ.pop("AWS_DEFAULT_PROFILE", None)
-    try:
-        return boto3.client(service_name, region_name=region_name)
-    finally:
-        cm = CredentialsManager()
-        if saved_profile and cm.profile_exists(saved_profile):
-            os.environ["AWS_PROFILE"] = saved_profile
-        if saved_default and cm.profile_exists(saved_default):
-            os.environ["AWS_DEFAULT_PROFILE"] = saved_default
+    session = BotocoreSession(session_vars={"profile": (None, None, None, None)})
+    return boto3.Session(botocore_session=session).client(
+        service_name, region_name=region_name,
+        config=ClientConfig(signature_version=UNSIGNED, connect_timeout=5, read_timeout=30,
+                            retries={"mode": "standard", "max_attempts": 4}),
+    )
 
 
 class SSOClient:

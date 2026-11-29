@@ -13,6 +13,11 @@ from aws_auth.mcp_server import (
 
 class TestMCPServerTools(unittest.TestCase):
 
+    def setUp(self):
+        self.profile_patch = patch('aws_auth.mcp_server._selected_profile', None)
+        self.profile_patch.start()
+        self.addCleanup(self.profile_patch.stop)
+
     @patch('aws_auth.mcp_server.CredentialsManager')
     def test_aws_list_profiles(self, mock_cm_cls):
         mock_cm = MagicMock()
@@ -40,6 +45,9 @@ class TestMCPServerTools(unittest.TestCase):
         self.assertTrue(result['success'])
         self.assertEqual(result['active_profile'], 'staging')
         self.assertEqual(result['identity']['Account'], '123456789012')
+        mock_cm.set_default_profile.assert_not_called()
+        mock_cm.set_current_profile.assert_not_called()
+        mock_identity.assert_called_once_with(profile_name='staging')
 
     @patch('aws_auth.mcp_server.get_caller_identity')
     def test_aws_get_caller_identity(self, mock_identity):
@@ -59,7 +67,10 @@ class TestMCPServerTools(unittest.TestCase):
             'region': 'us-west-2'
         }
 
-        result = aws_get_session_env('staging')
+        safe = aws_get_session_env('staging')
+        self.assertNotIn('AWS_SECRET_ACCESS_KEY', safe['env'])
+        self.assertNotIn('AWS_ACCESS_KEY_ID', safe['env'])
+        result = aws_get_session_env('staging', include_credentials=True)
         self.assertTrue(result['success'])
         self.assertEqual(result['env']['AWS_ACCESS_KEY_ID'], 'AKIAEXAMPLEKEY')
         self.assertEqual(result['env']['AWS_DEFAULT_REGION'], 'us-west-2')

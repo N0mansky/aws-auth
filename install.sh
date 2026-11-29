@@ -9,11 +9,14 @@ echo ""
 # Check if Python 3 is installed
 if ! command -v python3 &> /dev/null; then
     echo "Error: Python 3 is not installed or not in PATH."
-    echo "Please install Python 3.8+ and try again."
+    echo "Please install Python 3.10+ and try again."
     exit 1
 fi
 
 echo "✅ Python 3 found. Proceeding with setup..."
+if ! command -v psql &> /dev/null; then
+    echo "ℹ️  Optional: install the PostgreSQL client (psql) for 'aws-auth rds connect --username USER'."
+fi
 echo ""
 
 echo "📦 Step 0: Checking required command-line tools..."
@@ -150,25 +153,6 @@ if ! command -v pyinstaller &> /dev/null; then
     exit 1
 fi
 
-# Generate spec file with all hidden imports
-echo "Generating PyInstaller spec file..."
-pyi-makespec --onefile \
-    --hidden-import=aws_auth \
-    --hidden-import=aws_auth.cli \
-    --hidden-import=aws_auth.mcp_server \
-    --hidden-import=aws_auth.auth_manager \
-    --hidden-import=aws_auth.caller_identity \
-    --hidden-import=aws_auth.config \
-    --hidden-import=aws_auth.credentials_manager \
-    --hidden-import=aws_auth.ec2_manager \
-    --hidden-import=aws_auth.eks_manager \
-    --hidden-import=aws_auth.local_browser_manager \
-    --hidden-import=aws_auth.profile_manager \
-    --hidden-import=aws_auth.sso_client \
-    --hidden-import=aws_auth.token_manager \
-    --hidden-import=aws_auth.user_interface \
-    aws-auth.py
-
 # Build with PyInstaller
 echo "Running PyInstaller..."
 venv/bin/pyinstaller -y --clean aws-auth.spec
@@ -199,16 +183,20 @@ if [ $? -eq 0 ]; then
     echo "🔧 Step 8: Configuring shell integration wrapper in ~/.zshrc and ~/.bashrc..."
     WRAPPER_BLOCK='# >>> aws-auth shell wrapper >>>
 # Auto-export active profile on shell startup if present
-if [ -f ~/.aws-auth/current_profile ]; then
-    export AWS_PROFILE=$(< ~/.aws-auth/current_profile)
+if [ -z "${AWS_PROFILE:-}" ] && [ -f ~/.aws-auth/current_profile ]; then
+    export AWS_PROFILE="$(cat ~/.aws-auth/current_profile)"
 fi
 
 # Scopes active profile to current terminal session via AWS_PROFILE
 aws-auth() {
     command /usr/local/bin/aws-auth "$@"
     local ret=$?
+    case "${1:-}" in
+        rds|doctor|exec|--mcp|--credential-process|--export-env|--identity|--current-profile|--list-profiles|--version|--help)
+            return "$ret" ;;
+    esac
     if [ $ret -eq 0 ] && [ -f ~/.aws-auth/current_profile ]; then
-        export AWS_PROFILE=$(< ~/.aws-auth/current_profile)
+        export AWS_PROFILE="$(cat ~/.aws-auth/current_profile)"
     fi
     return $ret
 }
@@ -248,4 +236,4 @@ else
     echo ""
     echo "❌ Build failed!"
     exit 1
-fi 
+fi

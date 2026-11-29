@@ -71,6 +71,18 @@ aws_auth/
 - **Class**: `AuthManager`
 - **Purpose**: Coordinates all components to perform end-to-end SSO authentication
 
+### Private databases and shared connection services
+
+- [rds_manager.py](../aws_auth/rds_manager.py): Paginated Aurora/RDS discovery, writer/reader endpoint selection, and explicit IAM token signing.
+- [tunnel_manager.py](../aws_auth/tunnel_manager.py): Foreground SSM forwarding with validated target/port arguments and process cleanup.
+- [diagnostics.py](../aws_auth/diagnostics.py): Read-only dependency, identity, port, and SSM target checks.
+- [resource_cli.py](../aws_auth/resource_cli.py): Noninteractive RDS, diagnostics, and isolated subprocess dispatch.
+- [credential_service.py](../aws_auth/credential_service.py): Renew the exact named role within a 300-second expiration margin.
+- [aws_session.py](../aws_auth/aws_session.py): Shared profile/region resolution and AWS client retry settings.
+- [file_lock.py](../aws_auth/file_lock.py): Cross-process credential write serialization on POSIX and Windows.
+
+Credentials and token files use secure temporary files followed by atomic replacement. Credential updates lock the complete read-modify-write operation. EC2/EKS discovery follows pagination, and EKS detail requests use at most five workers. MCP profile selection stays within its server process. See [private database access](RDS_ACCESS.md) for connection prerequisites and TLS configuration.
+
 ---
 
 ## 🧪 Testing

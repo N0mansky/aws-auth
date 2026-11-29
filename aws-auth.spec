@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+import sys
 
 a = Analysis(
     ['aws-auth.py'],
@@ -10,7 +11,9 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    # dateutil's Windows-only timezone backend loads user32.dll. Exclude it
+    # on other platforms so PyInstaller does not search for a Windows DLL.
+    excludes=['dateutil.tz.win'] if sys.platform != 'win32' else [],
     noarchive=False,
     optimize=0,
 )

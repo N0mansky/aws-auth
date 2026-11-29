@@ -5,16 +5,22 @@ import time
 import configparser
 import logging
 import shutil
+import tempfile
+from datetime import datetime, timezone
+from .file_lock import locked_credentials
 from typing import List, Dict, Optional, Set
 
 logger = logging.getLogger(__name__)
+SSO_METADATA_KEYS = ("sso_account_id", "sso_role_name", "sso_start_url", "sso_region")
+SSO_METADATA_PREFIX = "aws_auth_"
 
 
 class CredentialsManager:
     """Manages AWS credentials file operations."""
     
     def __init__(self):
-        self.credentials_path = os.path.expanduser("~/.aws/credentials")
+        self.credentials_path = os.path.abspath(os.path.expanduser(
+            os.environ.get("AWS_SHARED_CREDENTIALS_FILE", "~/.aws/credentials")))
         self.aws_dir = os.path.dirname(self.credentials_path)
         self.current_profile_path = os.path.expanduser("~/.aws-auth/current_profile")
         self.current_profile_dir = os.path.dirname(self.current_profile_path)
@@ -65,9 +71,10 @@ class CredentialsManager:
         except (OSError, NotImplementedError):
             pass
 
-        temp_path = f"{self.credentials_path}.tmp.{os.getpid()}.{int(time.time() * 1000)}"
+        temp_path = None
         try:
-            with open(temp_path, "w") as configfile:
+            with tempfile.NamedTemporaryFile(mode="w", dir=self.aws_dir, delete=False) as configfile:
+                temp_path = configfile.name
                 config.write(configfile)
             
             self._secure_file_permissions(temp_path)
@@ -79,7 +86,7 @@ class CredentialsManager:
             self._config_cache_time = 0
             logger.debug(f"Atomically updated AWS credentials file at {self.credentials_path}")
         except Exception as e:
-            if os.path.exists(temp_path):
+            if temp_path and os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
                 except OSError:
@@ -87,6 +94,7 @@ class CredentialsManager:
             logger.error(f"Failed to atomically write credentials file: {e}")
             raise
 
+    @locked_credentials
     def write_credentials(self, profile_names: List[str], creds: Dict[str, str], region: str) -> None:
         """Write AWS credentials to the credentials file for specified profiles."""
         config = self._get_config(use_cache=False)  # Don't use cache when writing
@@ -100,7 +108,43 @@ class CredentialsManager:
             config[profile_name]["aws_secret_access_key"] = creds["secretAccessKey"]
             config[profile_name]["aws_session_token"] = creds["sessionToken"]
             config[profile_name]["region"] = region
+            # Preserve the information needed to renew this exact account/role.
+            for key in SSO_METADATA_KEYS:
+                stored_key = SSO_METADATA_PREFIX + key
+                value = creds.get(stored_key, creds.get(key))
+                if value is not None:
+                    config[profile_name][stored_key] = str(value)
+                else:
+                    config[profile_name].pop(stored_key, None)
+                # Reserved sso_* keys activate botocore's SSO provider before
+                # its shared-credentials provider, bypassing the saved keys.
+                config[profile_name].pop(key, None)
+            if "expiration" in creds:
+                config[profile_name]["expiration"] = datetime.fromtimestamp(
+                    int(creds["expiration"]) / 1000, timezone.utc
+                ).isoformat().replace("+00:00", "Z")
+            else:
+                config[profile_name].pop("expiration", None)
 
+        self._atomic_write_config(config)
+
+    @locked_credentials
+    def migrate_legacy_sso_metadata(self, profile_name: str) -> None:
+        """Rename metadata from affected managed profiles without changing keys."""
+        config = self._get_config(use_cache=False)
+        if profile_name not in config:
+            return
+        profile = config[profile_name]
+        # Only migrate the complete shape emitted by aws-auth's role writer.
+        required = (*SSO_METADATA_KEYS, "expiration", "aws_access_key_id",
+                    "aws_secret_access_key", "aws_session_token")
+        if not all(profile.get(key) for key in required):
+            return
+        for key in SSO_METADATA_KEYS:
+            stored_key = SSO_METADATA_PREFIX + key
+            if stored_key not in profile:
+                profile[stored_key] = profile[key]
+            del profile[key]
         self._atomic_write_config(config)
 
     def get_existing_profiles(self) -> Set[str]:
@@ -159,6 +203,7 @@ class CredentialsManager:
             logger.error(f"Failed to create backup: {e}")
             return False
 
+    @locked_credentials
     def set_default_profile(self, source_profile: str) -> bool:
         """Copy a profile's credentials to the default profile."""
         if not os.path.exists(self.credentials_path):
@@ -180,8 +225,7 @@ class CredentialsManager:
             if 'default' not in config.sections():
                 config.add_section('default')
             
-            for key, value in config[source_profile].items():
-                config['default'][key] = value
+            config['default'] = dict(config[source_profile])
             
             self._atomic_write_config(config)
             self.set_current_profile(source_profile)
@@ -194,6 +238,7 @@ class CredentialsManager:
 
     def set_current_profile(self, profile_name: str) -> bool:
         """Persist the active profile name to ~/.aws-auth/current_profile."""
+        temp_path = None
         try:
             profile_name = profile_name.strip()
             if not profile_name:
@@ -204,8 +249,8 @@ class CredentialsManager:
             except (OSError, NotImplementedError):
                 pass
 
-            temp_path = f"{self.current_profile_path}.tmp.{os.getpid()}.{int(time.time() * 1000)}"
-            with open(temp_path, "w") as f:
+            with tempfile.NamedTemporaryFile(mode="w", dir=self.current_profile_dir, delete=False) as f:
+                temp_path = f.name
                 f.write(f"{profile_name}\n")
             self._secure_file_permissions(temp_path)
             os.replace(temp_path, self.current_profile_path)
@@ -213,6 +258,8 @@ class CredentialsManager:
             logger.debug(f"Persisted active profile '{profile_name}' to {self.current_profile_path}")
             return True
         except Exception as e:
+            if temp_path and os.path.exists(temp_path):
+                os.unlink(temp_path)
             logger.error(f"Failed to persist current profile: {e}")
             return False
 
@@ -243,7 +290,7 @@ class CredentialsManager:
         clean_name = profile_name.strip()
         if clean_name in self.get_existing_profiles():
             return True
-        config_path = os.path.expanduser("~/.aws/config")
+        config_path = os.path.expanduser(os.environ.get("AWS_CONFIG_FILE", "~/.aws/config"))
         if os.path.exists(config_path):
             try:
                 cp = configparser.ConfigParser()
@@ -344,6 +391,7 @@ class CredentialsManager:
             logger.debug(f"Failed to determine default profile: {e}")
             return None
 
+    @locked_credentials
     def delete_profile(self, profile_name: str) -> bool:
         """Delete a specific profile from credentials file."""
         if profile_name == 'default':

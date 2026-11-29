@@ -1,10 +1,9 @@
 """Model Context Protocol (MCP) Server for AWS SSO Authentication and Context Switching."""
 
-import os
 import logging
-from typing import Optional, Dict, Any, List
-import boto3
-from botocore.exceptions import ClientError, NoCredentialsError
+import sys
+from contextlib import redirect_stdout
+from typing import Optional, Dict, Any
 
 from mcp.server.mcpserver import MCPServer
 
@@ -12,13 +11,18 @@ from aws_auth.credentials_manager import CredentialsManager
 from aws_auth.caller_identity import get_caller_identity
 from aws_auth.ec2_manager import EC2Manager
 from aws_auth.eks_manager import EKSManager
-from aws_auth.auth_manager import AuthManager
-from aws_auth.config import Config
+from aws_auth.credential_service import ensure_profile_credentials
+from aws_auth.aws_session import resolve_profile, resolve_region
 
 logger = logging.getLogger(__name__)
 
 # Initialize MCP Server
 mcp_server = MCPServer("aws-auth")
+_selected_profile: Optional[str] = None
+
+
+def _profile(profile_name=None):
+    return resolve_profile(profile_name or _selected_profile)
 
 
 @mcp_server.tool()
@@ -46,32 +50,28 @@ def aws_list_profiles() -> Dict[str, Any]:
 
 @mcp_server.tool()
 def aws_switch_profile(profile_name: str) -> Dict[str, Any]:
-    """Switch the default AWS credentials profile in ~/.aws/credentials to a specific profile name.
+    """Select a named profile for this MCP server without modifying default credentials.
     
     Args:
-        profile_name: Name of the AWS profile to set as default (e.g. 'dev', 'prod', 'qa')
+        profile_name: Name of the AWS profile to use in subsequent tool calls.
     """
     cm = CredentialsManager()
     existing_profiles = cm.get_existing_profiles()
-    if profile_name not in existing_profiles:
+    if not cm.profile_exists(profile_name):
         return {
             "success": False,
             "error": f"Profile '{profile_name}' not found. Available profiles: {list(existing_profiles)}"
         }
     
-    if cm.set_default_profile(profile_name):
-        identity = get_caller_identity(profile_name=None)
-        return {
-            "success": True,
-            "message": f"Successfully switched default profile to '{profile_name}'",
-            "active_profile": profile_name,
-            "identity": identity
-        }
-    else:
-        return {
-            "success": False,
-            "error": f"Failed to set '{profile_name}' as default profile."
-        }
+    global _selected_profile
+    _selected_profile = profile_name
+    identity = get_caller_identity(profile_name=profile_name)
+    return {
+        "success": True,
+        "message": f"Selected profile '{profile_name}' for this MCP server",
+        "active_profile": profile_name,
+        "identity": identity
+    }
 
 
 @mcp_server.tool()
@@ -79,8 +79,9 @@ def aws_get_caller_identity(profile_name: Optional[str] = None) -> Dict[str, Any
     """Get current AWS caller identity (Account ID, IAM Role/User ARN, User ID) using STS.
     
     Args:
-        profile_name: Optional profile name to check. If omitted, checks the default profile.
+        profile_name: Optional profile name; otherwise uses the MCP server's selected profile.
     """
+    profile_name = _profile(profile_name)
     identity = get_caller_identity(profile_name=profile_name)
     if identity:
         return {
@@ -97,13 +98,14 @@ def aws_get_caller_identity(profile_name: Optional[str] = None) -> Dict[str, Any
 
 
 @mcp_server.tool()
-def aws_get_session_env(profile_name: Optional[str] = None) -> Dict[str, Any]:
-    """Get raw AWS session environment variables (AccessKey, SecretKey, SessionToken, Region) for isolated subprocess execution.
+def aws_get_session_env(profile_name: Optional[str] = None, include_credentials: bool = False) -> Dict[str, Any]:
+    """Get profile environment; raw credentials require explicit include_credentials=True.
     
     Args:
-        profile_name: AWS profile name (defaults to 'default')
+        profile_name: AWS profile name (defaults to the selected or active profile).
+        include_credentials: Explicitly include sensitive raw credentials in the response.
     """
-    target_profile = profile_name or "default"
+    target_profile = _profile(profile_name) or "default"
     cm = CredentialsManager()
     creds = cm.get_unmasked_profile_credentials(target_profile)
     
@@ -114,13 +116,16 @@ def aws_get_session_env(profile_name: Optional[str] = None) -> Dict[str, Any]:
         }
     
     env_vars = {
-        "AWS_ACCESS_KEY_ID": creds.get("aws_access_key_id", ""),
-        "AWS_SECRET_ACCESS_KEY": creds.get("aws_secret_access_key", ""),
-        "AWS_SESSION_TOKEN": creds.get("aws_session_token", ""),
         "AWS_DEFAULT_REGION": creds.get("region", "us-east-1"),
         "AWS_REGION": creds.get("region", "us-east-1"),
         "AWS_PROFILE": target_profile
     }
+    if include_credentials:
+        env_vars.update({
+            "AWS_ACCESS_KEY_ID": creds.get("aws_access_key_id", ""),
+            "AWS_SECRET_ACCESS_KEY": creds.get("aws_secret_access_key", ""),
+            "AWS_SESSION_TOKEN": creds.get("aws_session_token", ""),
+        })
     
     return {
         "success": True,
@@ -134,28 +139,20 @@ def aws_ensure_credentials(profile_name: Optional[str] = None) -> Dict[str, Any]
     """Check if AWS credentials are valid, and automatically refresh using cached SSO refresh token if expired.
     
     Args:
-        profile_name: AWS profile name (defaults to 'default')
+        profile_name: AWS profile name (defaults to the selected or active profile).
     """
-    target_profile = profile_name or "default"
-    identity = get_caller_identity(profile_name=target_profile)
-    
-    if identity:
-        return {
-            "success": True,
-            "status": "valid",
-            "profile": target_profile,
-            "identity": identity
-        }
-    
-    # Attempt automatic token refresh
+    target_profile = _profile(profile_name) or "default"
+    # Renew within the expiration margin even if STS still accepts the old keys.
     try:
-        auth_manager = AuthManager()
-        refreshed_token = auth_manager._attempt_token_refresh()
-        if refreshed_token:
+        ensure_profile_credentials(target_profile)
+        renewed_identity = get_caller_identity(profile_name=target_profile)
+        if renewed_identity:
             return {
                 "success": True,
-                "status": "refreshed",
-                "message": "SSO access token successfully refreshed in background."
+                "status": "valid",
+                "profile": target_profile,
+                "identity": renewed_identity,
+                "message": "AWS role credentials are valid and verified."
             }
         else:
             return {
@@ -171,15 +168,17 @@ def aws_ensure_credentials(profile_name: Optional[str] = None) -> Dict[str, Any]
 
 
 @mcp_server.tool()
-def aws_list_ec2_instances(region: str = "us-east-1", profile_name: str = "default") -> Dict[str, Any]:
+def aws_list_ec2_instances(region: Optional[str] = None, profile_name: Optional[str] = None) -> Dict[str, Any]:
     """List EC2 instances in a specific AWS region using the specified profile.
     
     Args:
         region: AWS region (e.g. 'us-east-1', 'us-west-2')
-        profile_name: AWS profile name to use (default: 'default')
+        profile_name: AWS profile name to use (defaults to the selected or active profile).
     """
     try:
+        profile_name = _profile(profile_name)
         ec2_mgr = EC2Manager(profile_name)
+        region = resolve_region(region, ec2_mgr.session)
         instances = ec2_mgr.list_instances(region)
         return {
             "success": True,
@@ -198,16 +197,18 @@ def aws_list_ec2_instances(region: str = "us-east-1", profile_name: str = "defau
 
 
 @mcp_server.tool()
-def aws_list_eks_clusters(region: str = "us-east-1", profile_name: str = "default", update_kubeconfig: bool = False) -> Dict[str, Any]:
+def aws_list_eks_clusters(region: Optional[str] = None, profile_name: Optional[str] = None, update_kubeconfig: bool = False) -> Dict[str, Any]:
     """List EKS clusters in a specific AWS region and optionally configure local ~/.kube/config.
     
     Args:
         region: AWS region (e.g. 'us-east-1', 'us-west-2')
-        profile_name: AWS profile name to use (default: 'default')
+        profile_name: AWS profile name to use (defaults to the selected or active profile).
         update_kubeconfig: If True, automatically configures kubeconfig for found clusters
     """
     try:
+        profile_name = _profile(profile_name)
         eks_mgr = EKSManager(profile_name)
+        region = resolve_region(region, eks_mgr.session)
         clusters = eks_mgr.list_clusters(region)
         
         kubeconfig_results = {}
@@ -215,7 +216,8 @@ def aws_list_eks_clusters(region: str = "us-east-1", profile_name: str = "defaul
             for cluster in clusters:
                 c_name = cluster.get("name")
                 if cluster.get("status") == "ACTIVE" and c_name:
-                    kubeconfig_results[c_name] = eks_mgr.connect_to_cluster(cluster, region)
+                    with redirect_stdout(sys.stderr):
+                        kubeconfig_results[c_name] = eks_mgr.connect_to_cluster(cluster, region)
         
         return {
             "success": True,
@@ -235,7 +237,7 @@ def aws_list_eks_clusters(region: str = "us-east-1", profile_name: str = "defaul
 
 
 @mcp_server.tool()
-def aws_update_kubeconfig(cluster_name: str, region: str = "us-east-1", profile_name: str = "default") -> Dict[str, Any]:
+def aws_update_kubeconfig(cluster_name: str, region: Optional[str] = None, profile_name: Optional[str] = None) -> Dict[str, Any]:
     """Configure local kubeconfig to connect to a specific EKS cluster.
     
     Args:
@@ -244,9 +246,12 @@ def aws_update_kubeconfig(cluster_name: str, region: str = "us-east-1", profile_
         profile_name: AWS profile name to authenticate with
     """
     try:
+        profile_name = _profile(profile_name)
         eks_mgr = EKSManager(profile_name)
+        region = resolve_region(region, eks_mgr.session)
         cluster_obj = {"name": cluster_name, "status": "ACTIVE"}
-        success = eks_mgr.connect_to_cluster(cluster_obj, region)
+        with redirect_stdout(sys.stderr):
+            success = eks_mgr.connect_to_cluster(cluster_obj, region)
         return {
             "success": success,
             "cluster": cluster_name,
@@ -260,6 +265,30 @@ def aws_update_kubeconfig(cluster_name: str, region: str = "us-east-1", profile_
             "cluster": cluster_name,
             "error": str(e)
         }
+
+
+@mcp_server.tool()
+def aws_list_rds_databases(region: Optional[str] = None, profile_name: Optional[str] = None) -> Dict[str, Any]:
+    """Discover Aurora clusters and standalone RDS instances without fetching secrets."""
+    from .rds_manager import RDSManager
+    try:
+        manager = RDSManager(_profile(profile_name), region)
+        databases = manager.list_databases()
+        return {"success": True, "profile": manager.profile_name, "region": manager.region,
+                "databases": databases, "count": len(databases)}
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
+
+
+@mcp_server.tool()
+def aws_connection_diagnostics(profile_name: Optional[str] = None, region: Optional[str] = None,
+                               target: Optional[str] = None, local_port: Optional[int] = None) -> Dict[str, Any]:
+    """Check identity, local dependencies, and SSM prerequisites without starting a session."""
+    from .diagnostics import diagnose
+    try:
+        return diagnose(_profile(profile_name), region, target, local_port)
+    except Exception as exc:
+        return {"success": False, "error": str(exc)}
 
 
 def main():

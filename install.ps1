@@ -10,6 +10,9 @@ $ErrorActionPreference = "Stop"
 
 Write-Host "`n⚡ AWS-Auth Windows Quick Installer" -ForegroundColor Cyan
 Write-Host "====================================" -ForegroundColor DarkGray
+if (-not (Get-Command -Name psql -ErrorAction SilentlyContinue)) {
+    Write-Host "Optional: install the PostgreSQL client (psql) for 'aws-auth rds connect --username USER'." -ForegroundColor Gray
+}
 
 # 1. Target Directory & Executable Path (Pure .NET resolution)
 $LocalApp = [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
@@ -102,11 +105,14 @@ try {
         $PsWrapper = @"
 
 # >>> aws-auth shell wrapper >>>
-if (Test-Path "`$HOME\.aws-auth\current_profile") {
+if (-not `$env:AWS_PROFILE -and (Test-Path "`$HOME\.aws-auth\current_profile")) {
     `$env:AWS_PROFILE = (Get-Content "`$HOME\.aws-auth\current_profile" -Raw).Trim()
 }
 function aws-auth {
     & "$ExecutableFile" @args
+    if (`$args.Count -gt 0 -and `$args[0] -in @('rds', 'doctor', 'exec', '--mcp', '--credential-process', '--export-env', '--identity', '--current-profile', '--list-profiles', '--version', '--help')) {
+        return
+    }
     if (`$LASTEXITCODE -eq 0 -and (Test-Path "`$HOME\.aws-auth\current_profile")) {
         `$env:AWS_PROFILE = (Get-Content "`$HOME\.aws-auth\current_profile" -Raw).Trim()
     }
@@ -115,7 +121,14 @@ function aws-auth {
 "@
         if ([System.IO.File]::Exists($PROFILE)) {
             $ExistingContent = [System.IO.File]::ReadAllText($PROFILE)
-            if ($ExistingContent -notlike "*# >>> aws-auth shell wrapper >>>*") {
+            $WrapperStart = $ExistingContent.IndexOf('# >>> aws-auth shell wrapper >>>')
+            $WrapperEndMarker = '# <<< aws-auth shell wrapper <<<'
+            $WrapperEnd = if ($WrapperStart -ge 0) { $ExistingContent.IndexOf($WrapperEndMarker, $WrapperStart) } else { -1 }
+            if ($WrapperStart -ge 0 -and $WrapperEnd -ge 0) {
+                $UpdatedContent = $ExistingContent.Substring(0, $WrapperStart) + $PsWrapper.Trim() + $ExistingContent.Substring($WrapperEnd + $WrapperEndMarker.Length)
+                [System.IO.File]::WriteAllText($PROFILE, $UpdatedContent)
+                Write-Host "`n✅ Updated aws-auth wrapper function in `$PROFILE" -ForegroundColor Green
+            } else {
                 [System.IO.File]::AppendAllText($PROFILE, $PsWrapper)
                 Write-Host "`n✅ Added aws-auth wrapper function to `$PROFILE" -ForegroundColor Green
             }

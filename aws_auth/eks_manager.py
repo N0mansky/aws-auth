@@ -6,6 +6,8 @@ import subprocess
 import shutil
 from typing import List, Dict, Any, Optional
 from botocore.exceptions import ClientError, NoCredentialsError
+from concurrent.futures import ThreadPoolExecutor
+from .aws_session import prepare_managed_profile, resolve_region, CLIENT_CONFIG
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +17,7 @@ class EKSManager:
     
     def __init__(self, profile_name: Optional[str] = None):
         """Initialize EKS manager with optional profile."""
-        self.profile_name = profile_name
+        self.profile_name = prepare_managed_profile(profile_name)
         self.session = None
         self.eks_client = None
         self._initialize_session()
@@ -23,17 +25,9 @@ class EKSManager:
     def _initialize_session(self) -> None:
         """Initialize boto3 session with profile."""
         try:
-            if self.profile_name and self.profile_name != 'default':
-                self.session = boto3.Session(profile_name=self.profile_name)
-            else:
-                from .credentials_manager import CredentialsManager
-                cm = CredentialsManager()
-                if cm.profile_exists('default'):
-                    self.session = boto3.Session(profile_name='default')
-                else:
-                    self.session = boto3.Session()
+            self.session = boto3.Session(profile_name=self.profile_name)
             
-            self.eks_client = self.session.client('eks')
+            self.eks_client = self.session.client('eks', region_name=resolve_region(None, self.session), config=CLIENT_CONFIG)
             logger.debug(f"EKS client initialized with profile: {self.profile_name or 'default'}")
         except Exception as e:
             logger.error(f"Failed to initialize EKS client: {e}")
@@ -43,28 +37,26 @@ class EKSManager:
         """List all EKS clusters in the account."""
         try:
             if region:
-                eks_client = self.session.client('eks', region_name=region)
+                eks_client = self.session.client('eks', region_name=region, config=CLIENT_CONFIG)
             else:
                 eks_client = self.eks_client
             
             # Get cluster names
-            response = eks_client.list_clusters()
-            cluster_names = response.get('clusters', [])
+            cluster_names = [name for page in eks_client.get_paginator('list_clusters').paginate()
+                             for name in page.get('clusters', [])]
             
             if not cluster_names:
                 return []
             
             # Get detailed information for each cluster
-            clusters = []
-            for cluster_name in cluster_names:
+            def describe(cluster_name):
                 try:
                     cluster_detail = eks_client.describe_cluster(name=cluster_name)
-                    cluster_info = self._format_cluster_info(cluster_detail['cluster'])
-                    clusters.append(cluster_info)
+                    return self._format_cluster_info(cluster_detail['cluster'])
                 except Exception as e:
                     logger.warning(f"Failed to get details for cluster {cluster_name}: {e}")
                     # Add basic info even if details fail
-                    clusters.append({
+                    return {
                         'name': cluster_name,
                         'status': 'unknown',
                         'version': 'unknown',
@@ -74,7 +66,10 @@ class EKSManager:
                         'fargate_profiles': [],
                         'created_at': None,
                         'arn': 'unknown'
-                    })
+                    }
+
+            with ThreadPoolExecutor(max_workers=min(5, len(cluster_names))) as executor:
+                clusters = list(executor.map(describe, cluster_names))
             
             # Sort by status (active first), then by name
             clusters.sort(key=lambda x: (x['status'] != 'ACTIVE', x['name']))
@@ -156,7 +151,7 @@ class EKSManager:
             # Prepare command
             cmd = ['aws', 'eks', 'update-kubeconfig', '--region', region, '--name', cluster_name]
             
-            if self.profile_name and self.profile_name != 'default':
+            if self.profile_name:
                 cmd.extend(['--profile', self.profile_name])
             
             if alias:

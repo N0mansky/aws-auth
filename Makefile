@@ -5,7 +5,7 @@ SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
 # Detect virtual environment or system Python
-VENV ?= venv
+VENV ?= $(if $(wildcard .venv/bin/python),.venv,venv)
 ifeq ($(wildcard $(VENV)/bin/python),)
     PYTHON ?= python3
     PIP ?= pip3
@@ -65,11 +65,15 @@ audit: ## Audit dependencies for known vulnerabilities (pip-audit)
 	$(PIP_AUDIT) -r requirements.txt -r requirements-dev.txt --desc on
 
 .PHONY: check
-check: check-secrets lint audit test ## Run full quality suite (secrets, SAST lint, audit, tests)
+check: check-secrets check-commits lint audit test ## Run full quality suite (secrets, commits, SAST lint, audit, tests)
 	@echo "🛡️  All quality, security, and test checks passed successfully!"
 
 .PHONY: build
-build: ## Compile PyInstaller standalone binary and update system install
+build: ## Compile PyInstaller standalone binary without installing it
+	$(PYTHON) -m PyInstaller --noconfirm --clean aws-auth.spec
+
+.PHONY: install
+install: ## Build and install with platform dependencies and shell integration
 	./install.sh
 
 .PHONY: clean

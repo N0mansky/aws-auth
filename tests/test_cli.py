@@ -19,7 +19,7 @@ class TestCLIParser(unittest.TestCase):
         self.assertIsNone(args.delete)
         self.assertIsNone(args.list_ec2)
         self.assertIsNone(args.list_eks)
-        self.assertEqual(args.region, "us-east-1")
+        self.assertIsNone(args.region)
         self.assertFalse(args.no_auth)
         self.assertFalse(args.verbose)
         self.assertFalse(args.quiet)
@@ -54,7 +54,7 @@ class TestCLIParser(unittest.TestCase):
 
     def test_credential_process_arguments(self):
         args = self.parser.parse_args(["--credential-process"])
-        self.assertEqual(args.credential_process, "default")
+        self.assertEqual(args.credential_process, "")
         args2 = self.parser.parse_args(["--credential-process", "prod"])
         self.assertEqual(args2.credential_process, "prod")
 
@@ -90,7 +90,7 @@ class TestCLIParser(unittest.TestCase):
         self.assertTrue(args.write_default)
 
     def test_version_string(self):
-        self.assertEqual(__version__, "1.2.4")
+        self.assertEqual(__version__, "1.3.1")
 
 
 class TestUserInterfacePrompt(unittest.TestCase):

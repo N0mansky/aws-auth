@@ -204,6 +204,7 @@ class TestEnvironmentSanitization(unittest.TestCase):
         with patch.dict(os.environ, {"AWS_PROFILE": "nonexistent-profile-xyz"}):
             client = create_unauthenticated_client("sso-oidc", "us-east-1")
             self.assertIsNotNone(client)
+            self.assertEqual(os.environ['AWS_PROFILE'], 'nonexistent-profile-xyz')
 
 
 if __name__ == "__main__":

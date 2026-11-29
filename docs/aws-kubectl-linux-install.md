@@ -204,4 +204,8 @@ If your RDS instance is in a private VPC, you can use AWS Systems Manager (SSM) 
 
 ## References
 - [AWS CLI Official Docs](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
-- [kubectl Install Docs](https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/) 
+- [kubectl Install Docs](https://kubernetes.io/docs/tasks/tools/install-kubectl-linux/)
+
+## Private database access
+
+After installing AWS CLI and the Session Manager plugin, see the [Aurora/RDS access guide](RDS_ACCESS.md) for private database discovery, tunneling, TLS configuration, and diagnostics. Keep the updated shell wrapper from the [main README](../README.md) so resource commands preserve the terminal profile.

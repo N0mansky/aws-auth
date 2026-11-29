@@ -331,6 +331,10 @@ class AuthManager:
             role_name=selected_role["roleName"],
             region=selected_region
         )
+        creds = dict(creds, sso_account_id=selected_account["accountId"],
+                     sso_role_name=selected_role["roleName"],
+                     sso_start_url=self.config.SSO_START_URL,
+                     sso_region=self.config.SSO_REGION)
         self.credentials_manager.write_credentials(profile_names, creds, region)
         
         primary_profile = profile_names[0] if profile_names else 'default'
@@ -347,8 +351,10 @@ class AuthManager:
                 logger.warning(f"Failed to set '{profile_name}' as default.")
         
         logger.info(f"AWS credentials saved for profile '{primary_profile}'. Active profile persisted.")
-        logger.info(f"Active profile: {primary_profile} (export AWS_PROFILE={primary_profile})")
-        logger.info("Use: aws sts get-caller-identity")
+        from .aws_session import profile_export_command
+        logger.info(f"Saved profile: {primary_profile}")
+        logger.info(f"For direct Python/binary invocations, activate it in your shell: {profile_export_command(primary_profile)}")
+        logger.info(f"Or pass --profile {primary_profile} to RDS/doctor commands.")
         
         return AuthResult(
             profile_names=profile_names,

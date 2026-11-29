@@ -18,7 +18,9 @@ def get_caller_identity(profile_name: Optional[str] = None) -> Optional[Dict[str
         Dict with 'UserId', 'Account', 'Arn', or None if failed
     """
     try:
-        if profile_name and profile_name != 'default':
+        from .aws_session import resolve_profile
+        profile_name = resolve_profile(profile_name)
+        if profile_name:
             session = boto3.Session(profile_name=profile_name)
         else:
             session = boto3.Session()

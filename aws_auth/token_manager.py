@@ -6,6 +6,7 @@ import json
 import time
 import logging
 import boto3
+import tempfile
 from datetime import datetime, timezone, timedelta
 from typing import Optional, Tuple, Dict, Any, List
 
@@ -49,15 +50,16 @@ class TokenManager:
         self._ensure_cache_dir()
         dir_name = os.path.dirname(file_path)
         os.makedirs(dir_name, mode=0o700, exist_ok=True)
-        temp_path = f"{file_path}.tmp.{os.getpid()}.{int(time.time() * 1000)}"
+        temp_path = None
         try:
-            with open(temp_path, "w") as f:
+            with tempfile.NamedTemporaryFile(mode="w", dir=dir_name, delete=False) as f:
+                temp_path = f.name
                 json.dump(data, f, indent=2)
             self._secure_file_permissions(temp_path)
             os.replace(temp_path, file_path)
             self._secure_file_permissions(file_path)
         except Exception as e:
-            if os.path.exists(temp_path):
+            if temp_path and os.path.exists(temp_path):
                 try:
                     os.remove(temp_path)
                 except OSError:

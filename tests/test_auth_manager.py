@@ -69,7 +69,7 @@ class TestSSOClientTokenLogging(unittest.TestCase):
     """Tests for exception handling and log levels in SSOClient.create_token."""
 
     def setUp(self):
-        with patch("aws_auth.sso_client.boto3.client"):
+        with patch("aws_auth.sso_client.create_unauthenticated_client"):
             from aws_auth.sso_client import SSOClient
             mock_config = MagicMock()
             mock_config.SSO_REGION = "us-east-1"

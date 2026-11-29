@@ -63,6 +63,8 @@
 - 🔒 **Enterprise-Grade Security**: Strict POSIX `0600` file permissions, atomic file replacement (`os.replace`), and 300-second expiration safety margins.
 - 🌐 **WSL2 Seamless Browser Bridge**: Automatically detects WSL2 and opens authorization URLs directly in your Windows host browser.
 - ☸️ **DevOps Acceleration**: Instant EC2 SSM shell sessions and 1-click Amazon EKS kubeconfig context switching.
+- **Private Aurora/RDS Access**: Discover database endpoints and forward local ports through an existing SSM-managed instance, with optional IAM database tokens.
+- **Connection Diagnostics & Isolated Commands**: Check prerequisites with `aws-auth doctor`, or run tools under a named profile using `aws-auth exec`.
 
 ---
 
@@ -125,16 +127,20 @@ If you installed manually or via `pip`, add this block to your `~/.zshrc`, `~/.b
 ```bash
 # >>> aws-auth shell wrapper >>>
 # Auto-export active profile on shell startup if present
-if [ -f ~/.aws-auth/current_profile ]; then
-    export AWS_PROFILE=$(< ~/.aws-auth/current_profile)
+if [ -z "${AWS_PROFILE:-}" ] && [ -f ~/.aws-auth/current_profile ]; then
+    export AWS_PROFILE="$(cat ~/.aws-auth/current_profile)"
 fi
 
 # Scopes active profile to current terminal session via AWS_PROFILE
 aws-auth() {
     command /usr/local/bin/aws-auth "$@"
     local ret=$?
+    case "${1:-}" in
+        rds|doctor|exec|--mcp|--credential-process|--export-env|--identity|--current-profile|--list-profiles|--version|--help)
+            return "$ret" ;;
+    esac
     if [ $ret -eq 0 ] && [ -f ~/.aws-auth/current_profile ]; then
-        export AWS_PROFILE=$(< ~/.aws-auth/current_profile)
+        export AWS_PROFILE="$(cat ~/.aws-auth/current_profile)"
     fi
     return $ret
 }
@@ -142,6 +148,15 @@ aws-auth() {
 ```
 
 Reload your shell or run `source ~/.zshrc` (or `source ~/.bashrc`). Terminal prompts like **Starship** (`☁️  <profile>`) and tools like `kubectl` or `aws` will instantly reflect your active profile!
+
+When running `python aws-auth.py` or the binary directly, login saves the selected profile but cannot change the parent shell. An existing `AWS_PROFILE` continues to take precedence. To activate the most recent login in Bash/Zsh, run:
+
+```bash
+export AWS_PROFILE="$(cat ~/.aws-auth/current_profile)"
+python aws-auth.py rds list
+```
+
+Alternatively, use `python aws-auth.py rds list --profile staging-admin` to select a profile for one command. An expired shell profile never causes an automatic switch to another account. EC2/EKS `--no-auth` skips browser login and uses noninteractive credential renewal where possible; profiles without renewal metadata require login to the same account/role.
 
 ---
 
@@ -186,6 +201,30 @@ Customize environment labels and preferred accounts in `~/.aws-auth/config.json`
   }
 }
 ```
+
+### 3. Connect to a Private Aurora Database
+
+After logging in, discover endpoints and check your SSM bridge:
+
+RDS discovery displays a numbered table with identifier, kind, engine, status, endpoint, port, and IAM authentication. Add `--json` for machine-readable output.
+
+For a PostgreSQL IAM login in one command (requires the local `psql` client):
+
+```bash
+aws-auth rds connect staging-db --username db_user --database appdb
+```
+
+This opens the SSM tunnel, generates a short-lived IAM token, and launches `psql` with full TLS verification. It downloads and caches the AWS RDS CA bundle automatically; use `--sslrootcert /path/to/bundle.pem` for an existing bundle. The database defaults to `postgres`. Tokens stay in a private temporary password file that is removed when the client exits; exiting also closes the tunnel. IAM authentication and the database user's permissions must already be configured.
+
+```bash
+aws-auth rds list --profile staging-admin --region us-east-1
+aws-auth doctor --profile staging-admin --region us-east-1 --target i-0123456789abcdef0 --local-port 15432
+aws-auth rds connect staging-db --profile staging-admin --region us-east-1 --via i-0123456789abcdef0 --local-port 15432
+```
+
+For DevOps, run `aws-auth rds connect staging-db --profile staging-admin`; the CLI randomly picks a running EC2 instance with a compatible online SSM agent and remembers it for that account, region, and database. No tags or selection prompt are required. The local port defaults to the database port. An unavailable saved bridge triggers automatic discovery again. Use `--choose-via` to pick again or `--via` for an explicit override; add `--remember-via` to save an explicit override. The chosen instance must have network access to the database. See [bridge selection and permissions](docs/RDS_ACCESS.md#remember-or-discover-a-bridge).
+
+Keep the tunnel running while your database client connects. The bridge needs network access to the database; database authentication and TLS configuration remain required. See the [Aurora/RDS access guide](docs/RDS_ACCESS.md) for prerequisites and verified TLS hostname handling.
 
 ---
 
@@ -246,7 +285,18 @@ eval $(aws-auth --export-env prod-profile)  # Export AWS keys to current shell
 
 # AWS credential_process standard
 aws-auth --credential-process my-profile
+
+# Private Aurora/RDS (uses existing credentials; never opens an interactive login)
+aws-auth rds list --profile staging-admin --json
+aws-auth rds connect staging-db --profile staging-admin --via i-0123456789abcdef0 --local-port 15432
+aws-auth rds connect staging-db --reader --profile staging-admin --via i-0123456789abcdef0 --local-port 15433
+aws-auth rds connect staging-db --profile staging-admin --username db_user --database appdb
+aws-auth rds token staging-db --profile staging-admin --username db_user
+aws-auth doctor --profile staging-admin --target i-0123456789abcdef0 --json
+aws-auth exec --profile dev-readonly -- aws sts get-caller-identity
 ```
+
+Regions resolve from `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION`, the selected profile, then `us-east-1`. New logins save role expiration and renewal metadata. `--credential-process` renews credentials noninteractively when needed and returns `Expiration` when available. Older expired profiles require one fresh interactive login to save this metadata. `rds token` explicitly writes a sensitive authentication token to stdout; do not log its output.
 
 ---
 
@@ -254,6 +304,7 @@ aws-auth --credential-process my-profile
 
 - 📊 [Comparison with AWS CLI, Granted & AWS-Vault](docs/COMPARISON.md)
 - 🤖 [Model Context Protocol (MCP) Guide](docs/MCP_GUIDE.md)
+- [Private Aurora/RDS Access](docs/RDS_ACCESS.md)
 - 🐧 [WSL2 Setup & Windows Integration Guide](docs/WSL2_SETUP.md)
 - 💻 [Linux Detailed Installation](docs/aws-kubectl-linux-install.md)
 - 🪟 [Windows Detailed Installation](docs/aws-kubectl-windows-install.md)
@@ -270,6 +321,7 @@ make venv          # Initialize virtual environment and install dev dependencies
 make test          # Run automated unit tests with pytest
 make check         # Run full quality gate (secret scanning, Bandit SAST, audit, tests)
 make build         # Compile standalone PyInstaller binary
+make install       # Build and install dependencies plus shell integration
 ```
 
 ---

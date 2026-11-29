@@ -54,7 +54,7 @@ Examples:
         '--credential-process',
         metavar='PROFILE',
         nargs='?',
-        const='default',
+        const='',
         help='Output AWS credentials matching standard AWS credential_process JSON specification'
     )
     
@@ -150,8 +150,8 @@ Examples:
     parser.add_argument(
         '--region',
         metavar='REGION',
-        default='us-east-1',
-        help='AWS region for EC2/EKS operations (default: us-east-1)'
+        default=None,
+        help='AWS region (default: environment, selected profile, then us-east-1)'
     )
     
     parser.add_argument(
@@ -199,6 +199,37 @@ Examples:
         action='store_true',
         help='Suppress informational messages, only output warnings and errors'
     )
+    subparsers = parser.add_subparsers(dest='command')
+    rds = subparsers.add_parser('rds', help='Discover and connect to private Aurora/RDS databases')
+    rds_commands = rds.add_subparsers(dest='rds_command', required=True)
+    for name in ('list', 'connect', 'token'):
+        command = rds_commands.add_parser(name)
+        command.add_argument('--profile')
+        command.add_argument('--region', default=argparse.SUPPRESS)
+        command.add_argument('--json', action='store_true', default=argparse.SUPPRESS)
+        if name != 'list':
+            command.add_argument('identifier')
+            command.add_argument('--kind', choices=('cluster', 'instance'))
+            command.add_argument('--reader', action='store_true')
+        if name == 'connect':
+            command.add_argument('--username', help='Open psql with IAM authentication through the tunnel')
+            command.add_argument('--database', default='postgres', help='PostgreSQL database name (default: postgres)')
+            command.add_argument('--sslrootcert', help='RDS CA bundle path (default: download and cache the AWS global bundle)')
+            command.add_argument('--via', help='SSM instance ID; otherwise reuse or discover a bridge')
+            command.add_argument('--remember-via', action='store_true', help='Save the explicit --via for this database')
+            command.add_argument('--choose-via', action='store_true', help='Automatically pick a bridge again instead of reusing the saved bridge')
+            command.add_argument('--local-port', type=int, help='Local port (default: database port)')
+        if name == 'token':
+            command.add_argument('--username', required=True)
+    doctor = subparsers.add_parser('doctor', help='Check AWS and SSM connection prerequisites')
+    doctor.add_argument('--profile')
+    doctor.add_argument('--region', default=argparse.SUPPRESS)
+    doctor.add_argument('--json', action='store_true', default=argparse.SUPPRESS)
+    doctor.add_argument('--target')
+    doctor.add_argument('--local-port', type=int)
+    execute = subparsers.add_parser('exec', help='Run a command using an isolated named profile')
+    execute.add_argument('--profile', required=True)
+    execute.add_argument('argv', nargs=argparse.REMAINDER)
     
     return parser
 
@@ -272,6 +303,10 @@ def main() -> None:
     
     # Sanitize process environment: purge non-existent AWS_PROFILE to protect boto3
     CredentialsManager().sanitize_environment()
+
+    if args.command:
+        from .resource_cli import run_resource_command
+        sys.exit(run_resource_command(args))
     
     # If running MCP mode, launch MCP server immediately
     if args.mcp:
@@ -317,8 +352,13 @@ def main() -> None:
     # Handle standard AWS credential_process
     if args.credential_process is not None:
         profile_manager = ProfileManager()
-        target_profile = (args.credential_process if args.credential_process != 'default' else None) or profile_manager.credentials_manager.get_active_profile() or "default"
-        creds = profile_manager.credentials_manager.get_unmasked_profile_credentials(target_profile)
+        target_profile = args.credential_process or profile_manager.credentials_manager.get_active_profile() or "default"
+        from .credential_service import ensure_profile_credentials
+        try:
+            creds = ensure_profile_credentials(target_profile)
+        except Exception as exc:
+            sys.stderr.write(f"Error: {exc}\n")
+            sys.exit(1)
         if not creds or not creds.get("aws_access_key_id"):
             sys.stderr.write(f"Error: No credentials found for profile '{target_profile}'.\n")
             sys.exit(1)
@@ -329,6 +369,8 @@ def main() -> None:
             "SecretAccessKey": creds.get("aws_secret_access_key"),
             "SessionToken": creds.get("aws_session_token", "")
         }
+        if creds.get("expiration"):
+            output["Expiration"] = creds["expiration"]
         print(json.dumps(output))
         return
 
@@ -539,16 +581,10 @@ def main() -> None:
                     ec2_profile = auth_result.profile_names[0] if auth_result.profile_names else ec2_profile
                     if not args.json:
                         print(f"\n🔄 Now listing EC2 instances with your selected credentials...")
-                elif not profile_manager.credentials_manager.get_profile_info(ec2_profile):
-                    if not args.json:
-                        print("🔐 No valid credentials found. Authenticating first...")
-                    auth_manager = AuthManager()
-                    auth_result = auth_manager.assume_role_via_sso(set_as_default=bool(args.write_default))
-                    ec2_profile = auth_result.profile_names[0] if auth_result.profile_names else ec2_profile
-                    if not args.json:
-                        print(f"\n🔄 Now listing EC2 instances with your selected credentials...")
                 
                 ec2_manager = EC2Manager(ec2_profile)
+                from .aws_session import resolve_region
+                args.region = resolve_region(args.region, ec2_manager.session)
                 if not args.json:
                     print(f"🔍 Loading EC2 instances from {args.region} using profile '{ec2_profile}'...")
                 instances = ec2_manager.list_instances(args.region)
@@ -602,16 +638,10 @@ def main() -> None:
                     eks_profile = auth_result.profile_names[0] if auth_result.profile_names else eks_profile
                     if not args.json:
                         print(f"\n🔄 Now listing EKS clusters with your selected credentials...")
-                elif not profile_manager.credentials_manager.get_profile_info(eks_profile):
-                    if not args.json:
-                        print("🔐 No valid credentials found. Authenticating first...")
-                    auth_manager = AuthManager()
-                    auth_result = auth_manager.assume_role_via_sso(set_as_default=bool(args.write_default))
-                    eks_profile = auth_result.profile_names[0] if auth_result.profile_names else eks_profile
-                    if not args.json:
-                        print(f"\n🔄 Now listing EKS clusters with your selected credentials...")
                 
                 eks_manager = EKSManager(eks_profile)
+                from .aws_session import resolve_region
+                args.region = resolve_region(args.region, eks_manager.session)
                 if not args.json:
                     print(f"🔍 Loading EKS clusters from {args.region} using profile '{eks_profile}'...")
                 clusters = eks_manager.list_clusters(args.region)

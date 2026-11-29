@@ -661,6 +661,31 @@ class UserInterface:
         print("─" * 80)
     
     @staticmethod
+    def display_rds_databases(databases: List[Dict[str, Any]], region: str) -> None:
+        """Display database discovery results without truncating connection endpoints."""
+        if not databases:
+            print(f"\nNo RDS databases found in region {region}.")
+            return
+
+        headers = ("#", "Identifier", "Kind", "Engine", "Status", "Endpoint", "Port", "IAM Auth")
+        rows = [
+            (str(index), db["identifier"], db["kind"], db["engine"], db["status"],
+             db.get("endpoint") or "-", str(db.get("port") or "-"),
+             "Yes" if db.get("iam_auth") else "No")
+            for index, db in enumerate(databases, 1)
+        ]
+        widths = [max(len(row[column]) for row in [headers, *rows]) for column in range(len(headers))]
+        separator = "+" + "+".join("-" * (width + 2) for width in widths) + "+"
+
+        print(f"\n=== RDS Databases in {region} ({len(databases)} databases) ===")
+        print(separator)
+        print("| " + " | ".join(value.ljust(width) for value, width in zip(headers, widths)) + " |")
+        print(separator)
+        for row in rows:
+            print("| " + " | ".join(value.ljust(width) for value, width in zip(row, widths)) + " |")
+            print(separator)
+
+    @staticmethod
     def display_eks_clusters(clusters: List[Dict[str, Any]], region: str) -> None:
         """Display EKS clusters in a table format."""
         if not clusters:

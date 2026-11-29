@@ -223,4 +223,8 @@ If your RDS instance is in a private VPC, you can use AWS Systems Manager (SSM) 
 - [AWS CLI Official Docs](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html)
 - [kubectl Install Docs](https://kubernetes.io/docs/tasks/tools/install-kubectl-windows/)
 
---- 
+---
+
+## Private database access
+
+Use the [Aurora/RDS access guide](RDS_ACCESS.md) after installing AWS CLI and the Session Manager plugin. The same `rds list`, `rds connect`, and `doctor` commands work in PowerShell. Update the installer-managed wrapper to preserve the terminal profile during resource operations. Windows tunnel process cleanup is covered by mocked tests; live Windows connectivity should be checked on that platform.
