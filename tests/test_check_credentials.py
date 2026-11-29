@@ -37,12 +37,54 @@ class TestCredentialChecker(unittest.TestCase):
         self.assertGreaterEqual(len(findings), 1)
         self.assertEqual(findings[0]["rule"], "Private Key Header")
 
+    def test_encrypted_and_putty_key_detection(self):
+        encrypted_header = "-----BEGIN ENCRYPTED " + "PRIVATE KEY-----\nMIIFDjBABgkqhkiG9w0BBQ0w..."
+        findings = scan_content(encrypted_header, "key_file.txt")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["rule"], "Private Key Header")
+
+        putty_header = "PuTTY-User-Key-" + "File-2: ssh-rsa"
+        findings = scan_content(putty_header, "key_file.ppk.txt")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["rule"], "Private Key Header")
+
     def test_github_pat_detection(self):
         fake_pat = "ghp_" + "a" * 36
         content = f"GITHUB_TOKEN = '{fake_pat}'"
         findings = scan_content(content, "config.py")
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0]["rule"], "GitHub Personal Access Token")
+
+    def test_azure_pat_detection(self):
+        # 84-char v2 Azure DevOps PAT format
+        fake_v2_pat = ("a" * 52) + "AAAA" + ("b" * 24) + "AA" + "cd"
+        findings = scan_content(f"token = '{fake_v2_pat}'", "config.py")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["rule"], "Azure DevOps Personal Access Token")
+
+        # 52-char base32 legacy Azure DevOps PAT format
+        fake_b32_pat = "a2b3c4d5e6f7g" * 4
+        findings = scan_content(f"token = '{fake_b32_pat}'", "config.py")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["rule"], "Azure DevOps Personal Access Token")
+
+        # Named Azure/ADO PAT variable assignment
+        fake_named_pat = "example_" + "SecretPatValue_123456"
+        findings = scan_content(f"AZURE_PAT = '{fake_named_pat}'", "config.py")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["rule"], "Azure DevOps Personal Access Token")
+
+    def test_gitlab_pat_detection(self):
+        fake_glpat = "glpat-" + "a1b2c3d4e5f6g7h8i9j0"
+        findings = scan_content(f"GITLAB_TOKEN = '{fake_glpat}'", "config.py")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["rule"], "GitLab Personal Access Token")
+
+    def test_url_embedded_credentials_detection(self):
+        fake_url = "https://" + "user:secret_pat@dev.azure.com/org/proj/_git/repo"
+        findings = scan_content(f"remote = '{fake_url}'", "remote.txt")
+        self.assertEqual(len(findings), 1)
+        self.assertEqual(findings[0]["rule"], "URL Embedded Credentials")
 
     def test_suppression_directives(self):
         fake_akia = "AKIA" + "9999999999ABCDEF"
@@ -57,9 +99,14 @@ class TestCredentialChecker(unittest.TestCase):
     def test_blocked_file_patterns(self):
         self.assertIsNotNone(check_file_path("server.pem"))
         self.assertIsNotNone(check_file_path("private.key"))
+        self.assertIsNotNone(check_file_path("deploy.ppk"))
         self.assertIsNotNone(check_file_path(".env"))
         self.assertIsNotNone(check_file_path(".env.production"))
         self.assertIsNotNone(check_file_path("sso_access_token.json"))
+        self.assertIsNotNone(check_file_path("id_ecdsa"))
+        self.assertIsNotNone(check_file_path("id_dsa"))
+        self.assertIsNotNone(check_file_path(".git-credentials"))
+        self.assertIsNotNone(check_file_path(".netrc"))
         self.assertIsNone(check_file_path("README.md"))
         self.assertIsNone(check_file_path("aws_auth/cli.py"))
 

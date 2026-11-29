@@ -20,12 +20,17 @@
   "blocked_files": [
     "^.*\\.pem$",
     "^.*\\.key$",
+    "^.*\\.ppk$",
     "^.*\\.p12$",
     "^.*\\.pfx$",
     "^.*sso_access_token\\.json$",
     "^.*cached_token_.*\\.json$",
     "^.*\\.env.*$",
     "^.*id_rsa(\\.pub)?$",
-    "^.*id_ed25519(\\.pub)?$"
+    "^.*id_ed25519(\\.pub)?$",
+    "^.*id_ecdsa(\\.pub)?$",
+    "^.*id_dsa(\\.pub)?$",
+    "^.*\\.git-credentials$",
+    "^.*\\.netrc$"
   ]
 }

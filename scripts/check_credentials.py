@@ -38,11 +38,23 @@ SECRET_PATTERNS = [
     ),
     (
         "Private Key Header",
-        re.compile(r"-----BEGIN\s+(?:RSA|OPENSSH|DSA|EC|PGP)?\s*PRIVATE\s+KEY-----")
+        re.compile(r"-----BEGIN\s+(?:(?:RSA|OPENSSH|DSA|EC|PGP|ENCRYPTED)\s+)?PRIVATE\s+KEY-----|PuTTY-User-Key-File-\d+")
     ),
     (
         "GitHub Personal Access Token",
         re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{36,255}\b|\bgithub_pat_[A-Za-z0-9_]{82}\b")
+    ),
+    (
+        "Azure DevOps Personal Access Token",
+        re.compile(r"\b[A-Za-z0-9]{52}AAAA[A-Za-z0-9]{24}AA[A-Za-z0-9]{2}\b|\b[a-z2-7]{52}\b|(?i:\b(?:azure|ado|vsts)[_\- ]?pat\b\s*[:=]\s*['\"]?[A-Za-z0-9+/=_\-]{20,}['\"]?)")
+    ),
+    (
+        "GitLab Personal Access Token",
+        re.compile(r"\bglpat-[A-Za-z0-9\-_]{20,}\b")
+    ),
+    (
+        "URL Embedded Credentials",
+        re.compile(r"https?://[^/\s:@\"'<>]+:[^/\s@\"'<>]+@[^\s\"'<>]+")
     ),
     (
         "Slack Token",
@@ -67,6 +79,11 @@ BLOCKED_FILE_PATTERNS = [
     re.compile(r"^.*\.env\..*$", re.IGNORECASE),
     re.compile(r"^.*id_rsa(\.pub)?$", re.IGNORECASE),
     re.compile(r"^.*id_ed25519(\.pub)?$", re.IGNORECASE),
+    re.compile(r"^.*id_ecdsa(\.pub)?$", re.IGNORECASE),
+    re.compile(r"^.*id_dsa(\.pub)?$", re.IGNORECASE),
+    re.compile(r"^.*\.ppk$", re.IGNORECASE),
+    re.compile(r"^.*\.git-credentials$", re.IGNORECASE),
+    re.compile(r"^.*\.netrc$", re.IGNORECASE),
 ]
 
 # Known harmless dummy/placeholder values
