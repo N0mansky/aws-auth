@@ -11,7 +11,7 @@ $ErrorActionPreference = "Stop"
 Write-Host "`n⚡ AWS-Auth Windows Quick Installer" -ForegroundColor Cyan
 Write-Host "====================================" -ForegroundColor DarkGray
 if (-not (Get-Command -Name psql -ErrorAction SilentlyContinue)) {
-    Write-Host "Optional: install the PostgreSQL client (psql) for 'aws-auth rds connect --username USER'." -ForegroundColor Gray
+    Write-Host "Optional: install psql for interactive RDS login and SQL helpers. Token-only and --token-file modes do not need psql." -ForegroundColor Gray
 }
 
 # 1. Target Directory & Executable Path (Pure .NET resolution)

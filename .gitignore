@@ -10,6 +10,8 @@ __pycache__/
 .security-policy.local.json
 *.token
 *.credentials
+*.credentials.json
+*.credentials.json.lock
 *.pem
 *.key
 *.cert

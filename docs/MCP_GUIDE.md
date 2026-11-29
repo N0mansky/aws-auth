@@ -69,7 +69,17 @@ Add to your MCP settings or workspace configuration:
 | `aws_list_rds_databases` | `profile_name`, `region` (optional) | Lists Aurora cluster and standalone RDS endpoints without fetching passwords or tokens. |
 | `aws_connection_diagnostics` | `profile_name`, `region`, `target`, `local_port` (optional) | Checks identity, dependencies, local port availability, and SSM target prerequisites. |
 
-Omitted profiles use the MCP server's selected profile, then normal active-profile resolution. Explicit profile arguments take precedence. Regions use the environment/profile defaults when omitted. Use the CLI's foreground `rds connect` command to keep a tunnel open; MCP discovery and diagnostics do not start tunnels or run SQL.
+Omitted profiles use the MCP server's selected profile, then normal active-profile resolution. Explicit profile arguments take precedence. Regions use the environment/profile defaults when omitted. MCP discovery and diagnostics do not start tunnels or run SQL.
+
+## Database access for agents
+
+Run the agent's database client on a machine connected to Client VPN, or inside the database's reachable VPC network. Use MCP to discover endpoints and select AWS profiles. The database client then invokes `aws-auth rds token staging-db --profile dev-readonly --reader --username agent_reader --json` as a subprocess, captures its output in memory, and passes the `token` to its PostgreSQL/MySQL driver as the password. The driver supplies the database name and verifies TLS against the selected real endpoint.
+
+Token generation is noninteractive and does not start `psql` or SSM. The client must obtain a fresh token for new connections after expiry, and the SQL user must have appropriate grants. Keep raw token values out of model context, MCP responses, and logs; there is no MCP token-generation tool. A hosted agent outside the VPN does not inherit a developer laptop's VPN connection. See the [VPN-first client example](RDS_ACCESS.md#agents-and-database-clients-over-vpn).
+
+For an agent that needs an SSM network path, run `aws-auth --non-interactive rds connect staging-db --reader --username agent_reader --database appdb --token-file ~/.aws-auth/staging-db.credentials.json` as a managed background process. Once the file appears, the agent's driver reads its `connection` settings and opens the database connection. The owner keeps the tunnel open and removes the token file on normal exit, Ctrl+C, or SIGTERM; forceful termination can prevent cleanup. No psql shell is started. See [token-file lifecycle](RDS_ACCESS.md#connect--token-for-an-agents-database-driver).
+
+Interactive `rds connect --username USER` and batch psql helpers remain available for DevOps on-call work.
 
 ---
 

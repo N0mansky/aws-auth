@@ -1,6 +1,8 @@
 """Unit tests for the credential and secret scanner (scripts/check_credentials.py)."""
 
 import unittest
+import subprocess
+from pathlib import Path
 from scripts.check_credentials import (
     scan_content,
     scan_commit_message,
@@ -64,6 +66,18 @@ class TestCredentialChecker(unittest.TestCase):
     def test_mask_secret(self):
         test_key = "AKIA" + "1234567890ABCDEF"  # pragma: allowlist secret
         self.assertEqual(mask_secret(test_key), "AKIA...CDEF")
+
+    def test_database_handoff_files_are_blocked_and_ignored(self):
+        root = Path(__file__).resolve().parents[1]
+        for name in ("session.credentials.json", "nested/session.credentials.json",
+                     "session.credentials.json.lock"):
+            with self.subTest(name=name):
+                self.assertIsNotNone(check_file_path(name))
+                result = subprocess.run(
+                    ["git", "check-ignore", "--quiet", "--no-index", name],
+                    cwd=root, check=False,
+                )
+                self.assertEqual(result.returncode, 0)
     def test_sensitive_policy_detection(self):
         blocked_name = "internal-release-admin"
         content = f"profile_name = '{blocked_name}'"

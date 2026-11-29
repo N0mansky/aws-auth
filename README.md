@@ -63,7 +63,7 @@
 - 🔒 **Enterprise-Grade Security**: Strict POSIX `0600` file permissions, atomic file replacement (`os.replace`), and 300-second expiration safety margins.
 - 🌐 **WSL2 Seamless Browser Bridge**: Automatically detects WSL2 and opens authorization URLs directly in your Windows host browser.
 - ☸️ **DevOps Acceleration**: Instant EC2 SSM shell sessions and 1-click Amazon EKS kubeconfig context switching.
-- **Private Aurora/RDS Access**: Discover database endpoints and forward local ports through an existing SSM-managed instance, with optional IAM database tokens.
+- **Private Aurora/RDS Access**: Three modes: token-only over VPN, SSM plus IAM-authenticated psql for DevOps, and SSM plus a private token file for an agent's database driver.
 - **Connection Diagnostics & Isolated Commands**: Check prerequisites with `aws-auth doctor`, or run tools under a named profile using `aws-auth exec`.
 
 ---
@@ -204,27 +204,53 @@ Customize environment labels and preferred accounts in `~/.aws-auth/config.json`
 
 ### 3. Connect to a Private Aurora Database
 
-After logging in, discover endpoints and check your SSM bridge:
+Choose the mode that matches the client's network access and interface:
+
+| Mode | Network path | Client |
+| --- | --- | --- |
+| Token only | Existing Client VPN or VPC access | Agent/application's own database driver |
+| Connect + token, interactive | SSM tunnel managed by aws-auth | DevOps psql session |
+| Connect + token, external client | SSM tunnel managed by aws-auth | Agent's own driver, using a private JSON file |
 
 RDS discovery displays a numbered table with identifier, kind, engine, status, endpoint, port, and IAM authentication. Add `--json` for machine-readable output.
 
-For a PostgreSQL IAM login in one command (requires the local `psql` client):
+For an AI agent or application, generate a token for its own database driver:
 
 ```bash
-aws-auth rds connect staging-db --username db_user --database appdb
+aws-auth rds list --profile dev-readonly --json
+aws-auth rds token staging-db --profile dev-readonly --reader --username agent_reader --json
 ```
 
-This opens the SSM tunnel, generates a short-lived IAM token, and launches `psql` with full TLS verification. It downloads and caches the AWS RDS CA bundle automatically; use `--sslrootcert /path/to/bundle.pem` for an existing bundle. The database defaults to `postgres`. Tokens stay in a private temporary password file that is removed when the client exits; exiting also closes the tunnel. IAM authentication and the database user's permissions must already be configured.
+The agent's database client should capture the JSON programmatically and use `token` as its connection password, keeping it out of chat, tool results, and logs. It connects directly to the selected endpoint using TLS with hostname verification and the AWS RDS CA bundle. Token generation needs no `psql`, AWS CLI, Session Manager plugin, or EC2 bridge. IAM authentication and the SQL user's privileges must already be configured. Use a dedicated read-only SQL user for agents. See the [driver example and token lifecycle](docs/RDS_ACCESS.md#agents-and-database-clients-over-vpn).
+
+Tokens are valid for 15 minutes to establish a connection; an established session continues after token expiry. Generate a fresh token when reconnecting. `--reader` and `--writer` select endpoints; omitting both selects the writer/instance endpoint. The driver's host must match the endpoint used for signing. A reader endpoint alone does not enforce read-only access when Aurora has no replicas; SQL grants provide that boundary.
+
+For DevOps on-call access when VPN is unavailable, open a tunnel and IAM-authenticated interactive psql session:
 
 ```bash
-aws-auth rds list --profile staging-admin --region us-east-1
+aws-auth rds connect staging-db --profile staging-admin --username db_user --select-database
+```
+
+For an AI agent that needs an SSM tunnel, hand connection settings to its driver without starting psql:
+
+```bash
+aws-auth --non-interactive rds connect staging-db --profile dev-readonly --reader \
+  --username agent_reader --database appdb \
+  --token-file ~/.aws-auth/staging-db.credentials.json
+```
+
+Keep this process running, or have the agent launch it as a managed background process. After the file appears, its driver reads `connection` from the JSON and connects through the local tunnel. The file contains the token, actual hostname for TLS verification, local address/port, database/user, and CA bundle path. It is written atomically with POSIX mode 0600 and removed when the owner exits normally, is interrupted, or receives SIGTERM. The owner also closes the tunnel. Tokens are not refreshed automatically; see [agent tunnel lifecycle and driver example](docs/RDS_ACCESS.md#connect--token-for-an-agents-database-driver).
+
+For a tunnel only, omit `--username`:
+
+```bash
 aws-auth doctor --profile staging-admin --region us-east-1 --target i-0123456789abcdef0 --local-port 15432
 aws-auth rds connect staging-db --profile staging-admin --region us-east-1 --via i-0123456789abcdef0 --local-port 15432
 ```
 
 For DevOps, run `aws-auth rds connect staging-db --profile staging-admin`; the CLI randomly picks a running EC2 instance with a compatible online SSM agent and remembers it for that account, region, and database. No tags or selection prompt are required. The local port defaults to the database port. An unavailable saved bridge triggers automatic discovery again. Use `--choose-via` to pick again or `--via` for an explicit override; add `--remember-via` to save an explicit override. The chosen instance must have network access to the database. See [bridge selection and permissions](docs/RDS_ACCESS.md#remember-or-discover-a-bridge).
 
-Keep the tunnel running while your database client connects. The bridge needs network access to the database; database authentication and TLS configuration remain required. See the [Aurora/RDS access guide](docs/RDS_ACCESS.md) for prerequisites and verified TLS hostname handling.
+Keep a tunnel-only session running while a database client connects. `--username` optionally manages an IAM-authenticated `psql` session and closes the tunnel on exit. `--command` and `--file` remain available for DevOps scripts through SSM. See the [Aurora/RDS access guide](docs/RDS_ACCESS.md) for prerequisites and TLS hostname handling.
 
 ---
 
@@ -286,11 +312,19 @@ eval $(aws-auth --export-env prod-profile)  # Export AWS keys to current shell
 # AWS credential_process standard
 aws-auth --credential-process my-profile
 
-# Private Aurora/RDS (uses existing credentials; never opens an interactive login)
-aws-auth rds list --profile staging-admin --json
+# Agent/client database access over VPN (capture token output inside the client)
+aws-auth rds list --profile dev-readonly --json
+aws-auth rds token staging-db --profile dev-readonly --reader --username agent_reader --json
+
+# Agent/client database access through SSM (keep owner running; read JSON in driver)
+aws-auth --non-interactive rds connect staging-db --reader --username agent_reader --database appdb --token-file ~/.aws-auth/staging-db.credentials.json
+
+# DevOps fallback through SSM when VPN is unavailable
 aws-auth rds connect staging-db --profile staging-admin --via i-0123456789abcdef0 --local-port 15432
 aws-auth rds connect staging-db --reader --profile staging-admin --via i-0123456789abcdef0 --local-port 15433
 aws-auth rds connect staging-db --profile staging-admin --username db_user --database appdb
+aws-auth rds connect staging-db --username db_user --select-database
+aws-auth rds connect staging-db --writer --username db_user --database appdb --file queries.sql --csv
 aws-auth rds token staging-db --profile staging-admin --username db_user
 aws-auth doctor --profile staging-admin --target i-0123456789abcdef0 --json
 aws-auth exec --profile dev-readonly -- aws sts get-caller-identity

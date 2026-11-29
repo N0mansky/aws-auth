@@ -126,7 +126,8 @@ def test_cli_single_command_dispatch(database):
         bridges.return_value.select.return_value = "i-0123456789abcdef0"
         assert run_resource_command(args) == 3
         connect.assert_called_once_with(manager.return_value, tunnels.return_value, "i-0123456789abcdef0",
-                                        database, "db_user", "postgres", 5432, "ca.pem")
+                                        database, "db_user", "postgres", 5432, "ca.pem",
+                                        select_database=False, command=None, sql_file=None, csv=False)
         tunnels.return_value.start.assert_not_called()
 
 
@@ -158,3 +159,112 @@ def test_background_waits_for_listener_then_closes():
         with tunnel.background("i-0123456789abcdef0", "db.example.com", 5432, 15432):
             stop.assert_not_called()
         stop.assert_called_once_with(process)
+
+
+@pytest.mark.parametrize('option,value', [('command', 'SELECT 1;'), ('sql_file', 'queries.sql'), ('sql_file', '-')])
+def test_batch_query_stops_on_error_and_propagates_exit(database, option, value):
+    manager, tunnel = MagicMock(), MagicMock()
+    manager.auth_token.return_value = 'temporary-db-token'
+    with patch('aws_auth.database_client.subprocess.run') as run:
+        run.return_value.returncode = 3
+        assert connect_postgres(manager, tunnel, 'i-0123456789abcdef0', database, 'agent_reader',
+                                'appdb', 5432, 'ca.pem', csv=True, **{option: value}) == 3
+        argv = run.call_args.args[0]
+        assert '--set=ON_ERROR_STOP=1' in argv
+        assert '--pset=pager=off' in argv and '--csv' in argv
+        assert argv[-2:] == ['--command' if option == 'command' else '--file', value]
+        assert manager.auth_token.return_value not in str(argv)
+        assert not Path(run.call_args.kwargs['env']['PGPASSFILE']).exists()
+
+
+@pytest.mark.parametrize('selected', ["app:db'example", None])
+def test_database_picker_reconnects_and_refreshes_token_or_cancels(database, selected):
+    manager, tunnel = MagicMock(), MagicMock()
+    manager.auth_token.side_effect = ['temporary-before', 'temporary-after']
+    paths = []
+
+    def run(argv, env, check, **kwargs):
+        path = Path(env['PGPASSFILE'])
+        paths.append(path)
+        if kwargs.get('capture_output'):
+            assert "dbname='postgres'" in argv[4]
+            assert 'has_database_privilege' in argv[-1]
+            assert kwargs['stdin'] is not None
+            return MagicMock(returncode=0, stdout='["postgres", "appdb"]', stderr='')
+        assert "dbname='app:db\\'example'" in argv[4]
+        assert "app\\:db'example:agent_reader:temporary-after" in path.read_text()
+        return MagicMock(returncode=0)
+
+    with patch('aws_auth.database_client.subprocess.run', side_effect=run) as execute, \
+         patch('aws_auth.database_client.UserInterface.select_postgres_database', return_value=selected):
+        assert connect_postgres(manager, tunnel, 'i-0123456789abcdef0', database, 'agent_reader',
+                                'postgres', 5432, 'ca.pem', select_database=True) == 0
+        assert execute.call_count == (2 if selected else 1)
+        assert manager.auth_token.call_count == (2 if selected else 1)
+    assert all(not path.exists() for path in paths)
+    tunnel.background.return_value.__exit__.assert_called_once()
+
+
+def test_picker_query_failure_never_opens_session(database):
+    manager, tunnel = MagicMock(), MagicMock()
+    manager.auth_token.return_value = 'temporary-db-token'
+    with patch('aws_auth.database_client.subprocess.run') as run, \
+         patch('aws_auth.database_client.UserInterface.select_postgres_database') as picker:
+        run.return_value = MagicMock(returncode=2, stderr='connection refused')
+        with pytest.raises(ValueError, match='Unable to list.*connection refused'):
+            connect_postgres(manager, tunnel, 'i-0123456789abcdef0', database, 'agent_reader',
+                             'postgres', 5432, 'ca.pem', select_database=True)
+        picker.assert_not_called()
+        assert not Path(run.call_args.kwargs['env']['PGPASSFILE']).exists()
+    tunnel.background.return_value.__exit__.assert_called_once()
+
+
+@pytest.mark.parametrize('responses,expected', [(['2'], 'appdb'), ([''], 'postgres'),
+                                              (['bad', '9', '2'], 'appdb'), (['q'], None)])
+def test_database_menu_selection(responses, expected):
+    from aws_auth.user_interface import UserInterface
+    with patch('builtins.input', side_effect=responses):
+        assert UserInterface.select_postgres_database(['postgres', 'appdb'], 'postgres') == expected
+
+
+@pytest.mark.parametrize('options,message', [
+    (['--command', 'SELECT 1'], 'require --username'),
+    (['--username', 'agent_reader', '--csv'], 'requires --command or --file'),
+    (['--username', 'agent_reader', '--select-database', '--command', 'SELECT 1'], 'interactive terminal'),
+    (['--username', 'agent_reader', '--select-database'], 'interactive terminal'),
+])
+def test_invalid_query_options_fail_before_aws_calls(options, message, capsys):
+    args = create_parser().parse_args(['--non-interactive', 'rds', 'connect', 'staging-db'] + options)
+    with patch('aws_auth.resource_cli.RDSManager') as manager:
+        assert run_resource_command(args) == 1
+        manager.assert_not_called()
+    assert message in capsys.readouterr().err
+
+
+def test_reader_writer_flags_are_explicit_and_exclusive():
+    parser = create_parser()
+    assert parser.parse_args(['rds', 'connect', 'staging-db', '--reader']).reader
+    assert not parser.parse_args(['rds', 'connect', 'staging-db', '--writer']).reader
+    with pytest.raises(SystemExit):
+        parser.parse_args(['rds', 'connect', 'staging-db', '--reader', '--writer'])
+
+
+def test_batch_progress_is_separate_from_results(database, capsys):
+    args = create_parser().parse_args(['rds', 'connect', 'staging-db', '--username', 'agent_reader',
+                                     '--database', 'appdb', '--reader', '--command', 'SELECT 1', '--csv'])
+    with patch('aws_auth.resource_cli.ensure_profile_credentials'), \
+         patch('aws_auth.resource_cli.RDSManager') as manager, \
+         patch('aws_auth.resource_cli.BridgeManager') as bridges, \
+         patch('aws_auth.resource_cli.TunnelManager'), \
+         patch('aws_auth.resource_cli.validate_client'), \
+         patch('aws_auth.resource_cli.root_certificate', return_value='ca.pem'), \
+         patch('aws_auth.resource_cli.connect_postgres', return_value=0) as connect:
+        manager.return_value.connection.return_value = database
+        bridges.return_value.select.return_value = 'i-0123456789abcdef0'
+        assert run_resource_command(args) == 0
+        assert connect.call_args.kwargs['command'] == 'SELECT 1'
+        assert connect.call_args.kwargs['csv'] is True
+        manager.return_value.connection.assert_called_once_with('staging-db', True, None)
+    result = capsys.readouterr()
+    assert result.out == ''
+    assert 'Endpoint selection: reader' in result.err

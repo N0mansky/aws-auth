@@ -578,6 +578,35 @@ class UserInterface:
                 return '5' 
     
     @staticmethod
+    def select_postgres_database(databases: List[str], current: str) -> Optional[str]:
+        """Choose a connectable PostgreSQL database without interpreting names as commands."""
+        if not databases:
+            print('No connectable PostgreSQL databases found.')
+            return None
+        default = databases.index(current) + 1 if current in databases else 1
+        width = max(8, *(len(name) for name in databases))
+        border = '+' + '-' * 5 + '+' + '-' * (width + 2) + '+'
+        print('\nPostgreSQL databases (CONNECT privilege):')
+        print(border)
+        print(f"| {'#':<3} | {'Database':<{width}} |")
+        print(border)
+        for number, name in enumerate(databases, 1):
+            print(f'| {number:<3} | {name:<{width}} |')
+        print(border)
+        while True:
+            try:
+                choice = input(f"Select database (default: {default}, 'q' to cancel): ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                return None
+            if choice in ('q', 'quit', '0'):
+                return None
+            if not choice:
+                return databases[default - 1]
+            if choice.isdecimal() and 1 <= int(choice) <= len(databases):
+                return databases[int(choice) - 1]
+            print('Please select a valid database number or q.')
+
+    @staticmethod
     def display_ec2_instances(instances: List[Dict[str, Any]], region: str) -> None:
         """Display running EC2 instances in a bordered table format.
         

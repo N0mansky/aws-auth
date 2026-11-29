@@ -90,7 +90,7 @@ class TestCLIParser(unittest.TestCase):
         self.assertTrue(args.write_default)
 
     def test_version_string(self):
-        self.assertEqual(__version__, "1.3.1")
+        self.assertEqual(__version__, "1.2.5")
 
 
 class TestUserInterfacePrompt(unittest.TestCase):

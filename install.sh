@@ -15,7 +15,7 @@ fi
 
 echo "✅ Python 3 found. Proceeding with setup..."
 if ! command -v psql &> /dev/null; then
-    echo "ℹ️  Optional: install the PostgreSQL client (psql) for 'aws-auth rds connect --username USER'."
+    echo "ℹ️  Optional: install psql for interactive RDS login and SQL helpers. Token-only and --token-file modes do not need psql."
 fi
 echo ""
 

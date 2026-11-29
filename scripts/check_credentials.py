@@ -56,6 +56,7 @@ SECRET_PATTERNS = [
 
 # Sensitive file name patterns that should never be tracked
 BLOCKED_FILE_PATTERNS = [
+    re.compile(r"^.*\.credentials\.json(?:\.lock)?$", re.IGNORECASE),
     re.compile(r"^.*\.pem$", re.IGNORECASE),
     re.compile(r"^.*\.key$", re.IGNORECASE),
     re.compile(r"^.*\.p12$", re.IGNORECASE),

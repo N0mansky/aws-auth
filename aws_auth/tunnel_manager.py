@@ -106,6 +106,6 @@ class TunnelManager:
                         if time.monotonic() >= deadline:
                             raise ValueError("Timed out waiting for SSM tunnel to open the local port")
                         time.sleep(0.1)
-                yield
+                yield process
             finally:
                 self._stop(process)

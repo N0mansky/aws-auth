@@ -133,7 +133,7 @@ def test_cli_connect_uses_saved_bridge_and_database_port():
          patch("aws_auth.resource_cli.RDSManager") as factory, \
          patch("aws_auth.resource_cli.BridgeManager") as bridges, \
          patch("aws_auth.resource_cli.TunnelManager") as tunnels:
-        factory.return_value.connection.return_value = {"endpoint": "db.example.com", "port": 5432}
+        factory.return_value.connection.return_value = {"endpoint": "db.example.com", "port": 5432, "kind": "cluster"}
         bridges.return_value.select.return_value = TARGET
         tunnels.return_value.start.return_value = 0
         assert run_resource_command(args) == 0

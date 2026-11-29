@@ -303,3 +303,30 @@ def test_shell_resource_commands_preserve_terminal_profile(tmp_path):
     result = subprocess.run([bash, '-c', wrapper + '\naws-auth rds list\nprintf "%s" "$AWS_PROFILE"'],
                             env=env, capture_output=True, text=True, check=True)
     assert result.stdout == 'staging-admin'
+
+
+@pytest.mark.parametrize('reader,host', [(False, 'writer.example.com'), (True, 'reader.example.com')])
+def test_agent_token_output_needs_no_tunnel_or_database_shell(rds, reader, host, capsys):
+    manager, client = rds
+    client.generate_db_auth_token.return_value = 'example-iam-token'
+    arguments = ['--non-interactive', 'rds', 'token', 'staging-db', '--profile', 'dev-readonly',
+                 '--username', 'agent_reader', '--json']
+    if reader:
+        arguments.append('--reader')
+    args = create_parser().parse_args(arguments)
+    with patch('aws_auth.resource_cli.ensure_profile_credentials') as renew, \
+         patch('aws_auth.resource_cli.RDSManager', return_value=manager), \
+         patch('aws_auth.resource_cli.BridgeManager') as bridges, \
+         patch('aws_auth.resource_cli.TunnelManager') as tunnels, \
+         patch('aws_auth.resource_cli.connect_postgres') as shell, \
+         patch('aws_auth.resource_cli.root_certificate') as certificate, \
+         patch('aws_auth.resource_cli.subprocess.run') as process:
+        assert run_resource_command(args) == 0
+        renew.assert_called_once_with('dev-readonly')
+        for unused in (bridges, tunnels, shell, certificate, process):
+            unused.assert_not_called()
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {'token': 'example-iam-token'}
+    assert output.err == ''
+    client.generate_db_auth_token.assert_called_once_with(
+        DBHostname=host, Port=5432, DBUsername='agent_reader', Region='us-west-2')
