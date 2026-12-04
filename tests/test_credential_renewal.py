@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from aws_auth.credential_service import LoginRequiredError, ensure_profile_credentials
+from aws_auth.credential_service import ensure_profile_credentials
 from aws_auth.credentials_manager import CredentialsManager
 from aws_auth.cli import main
 from aws_auth import mcp_server
@@ -108,9 +108,12 @@ def test_mcp_does_not_report_success_when_only_sso_refreshes():
         renew.assert_called_once_with('dev-readonly')
 
 
-def test_mcp_login_required_guides_agent_to_same_profile():
-    with patch('aws_auth.mcp_server.ensure_profile_credentials', side_effect=LoginRequiredError('SSO expired')):
-        result = mcp_server.aws_ensure_credentials('dev-readonly')
+def test_mcp_login_required_guides_agent_to_same_profile(cm, monkeypatch):
+    monkeypatch.setenv('AWS_PROFILE', 'dev-readonly')
+    cm.get_current_profile.return_value = 'staging-admin'
+    cm.get_unmasked_profile_credentials.return_value = None
+    result = mcp_server.aws_ensure_credentials('dev-readonly')
+    assert 'staging-admin' not in json.dumps(result)
     assert not result['success']
     assert result['status'] == 'expired_requires_login'
     assert result['profile'] == 'dev-readonly'

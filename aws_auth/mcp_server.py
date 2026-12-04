@@ -165,12 +165,12 @@ def aws_ensure_credentials(profile_name: Optional[str] = None) -> Dict[str, Any]
                 "profile": target_profile,
                 "message": "Could not verify the profile with STS; SSO expiration is not confirmed."
             }
-    except LoginRequiredError as exc:
+    except LoginRequiredError:
         return {
             "success": False,
             "status": "expired_requires_login",
             "profile": target_profile,
-            "error": str(exc),
+            "error": f"Terminal login required for profile '{target_profile}'.",
             "message": "Ask the user to run aws-auth in a terminal for the same account and role.",
         }
     except Exception as e:
