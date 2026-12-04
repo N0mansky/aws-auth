@@ -7,6 +7,10 @@ from .credentials_manager import CredentialsManager, SSO_METADATA_KEYS, SSO_META
 from .caller_identity import get_caller_identity
 
 
+class LoginRequiredError(ValueError):
+    """The named profile needs an interactive aws-auth login."""
+
+
 def _login_error(cm, profile_name, message):
     saved = cm.get_current_profile()
     selected = os.environ.get('AWS_PROFILE')
@@ -18,7 +22,7 @@ def _login_error(cm, profile_name, message):
             f"{profile_export_command(saved)} in your shell. Direct Python/binary invocations"
             " cannot update the parent shell."
         )
-    return ValueError(message)
+    return LoginRequiredError(message)
 
 
 def ensure_profile_credentials(profile_name: str):

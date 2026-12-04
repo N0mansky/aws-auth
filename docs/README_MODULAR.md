@@ -1,27 +1,5 @@
 # AWS Auth - Package Architecture
 
-## 📁 Package Structure
-
-The `aws_auth` package is structured into cohesive, single-responsibility modules:
-
-```
-aws_auth/
-├── __init__.py             # Package exports & version info
-├── __main__.py             # Execution entry point (`python -m aws_auth`)
-├── cli.py                  # Argument parsing and CLI dispatch
-├── auth_manager.py         # Main authentication orchestrator
-├── caller_identity.py      # STS caller identity validator
-├── config.py               # Centralized configuration & defaults
-├── credentials_manager.py  # ~/.aws/credentials file management
-├── ec2_manager.py          # EC2 querying & SSM connection handler
-├── eks_manager.py          # EKS cluster discovery & kubeconfig update
-├── local_browser_manager.py# Cross-platform browser launcher (Linux, macOS, WSL2, Windows)
-├── profile_manager.py      # Interactive profile management
-├── sso_client.py           # AWS SSO OIDC protocol interaction
-├── token_manager.py        # Token caching & lifecycle operations
-└── user_interface.py       # Terminal UI formatting and interactive prompts
-```
-
 ## 🏗️ Module Descriptions
 
 ### `config.py` - Configuration Management
@@ -82,12 +60,3 @@ aws_auth/
 - [file_lock.py](../aws_auth/file_lock.py): Cross-process credential write serialization on POSIX and Windows.
 
 Credentials and token files use secure temporary files followed by atomic replacement. Credential updates lock the complete read-modify-write operation. EC2/EKS discovery follows pagination, and EKS detail requests use at most five workers. MCP profile selection stays within its server process. See [private database access](RDS_ACCESS.md) for connection prerequisites and TLS configuration.
-
----
-
-## 🧪 Testing
-
-Run test suite:
-```bash
-python3 -m unittest discover tests
-```

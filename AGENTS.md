@@ -14,6 +14,14 @@ Follow these rules and patterns when designing, implementing, refactoring, and t
 
 ---
 
+## AWS credential recovery for agents
+
+For an aws-auth managed profile, handle `ExpiredToken` or `ExpiredTokenException` with
+`aws_ensure_credentials(profile_name=...)` over MCP, then retry the failed operation once
+on success. In a shell, run the command through `aws-auth exec --profile PROFILE -- COMMAND`
+to renew before execution. If renewal requires login, ask the user to run `aws-auth` in a
+terminal and select the same account and role. Do not switch profiles to bypass expiry.
+
 ## 🏗️ Architecture & Module Map
 Maintain Single Responsibility across modules in `aws_auth/`:
 - `cli.py`: Argument parsing (`argparse`), CLI dispatch, and JSON output formatting.

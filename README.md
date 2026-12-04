@@ -183,6 +183,17 @@ Select number 1-10 (default: 1) (type keyword to filter): [ENTER]
 ✅ Active profile set to: production-app-admin (scoped via AWS_PROFILE)
 ```
 
+**If an agent gets `ExpiredToken`:** With MCP, call `aws_ensure_credentials` for the same
+profile and retry once after success. In a shell, wrap the intended command so aws-auth
+renews credentials before running it, for example:
+
+```bash
+aws-auth exec --profile dev-readonly -- aws sts get-caller-identity
+```
+
+If renewal requires interactive login, run `aws-auth` and select the same account and role.
+`--refresh-cache` refreshes the account list, not credentials.
+
 ### 2. Configure Portal & Custom Aliases
 
 ```bash
@@ -256,28 +267,7 @@ Keep a tunnel-only session running while a database client connects. `--username
 
 ## 🤖 AI Agent Integration (Model Context Protocol)
 
-`aws-auth` runs as a high-performance **MCP Server** over stdio.
-
-### Add to Claude Desktop (`claude_desktop_config.json`) or Cursor:
-
-```json
-{
-  "mcpServers": {
-    "aws-auth": {
-      "command": "aws-auth",
-      "args": ["--mcp"]
-    }
-  }
-}
-```
-
-### What AI Assistants Can Do with `aws-auth`:
-- Check active AWS Account, Region, and IAM Role ARN (`aws_get_caller_identity`).
-- Switch active AWS profile (`aws_switch_profile`) without human intervention.
-- Inspect running EC2 instances and Amazon EKS clusters (`aws_list_ec2_instances`, `aws_list_eks_clusters`).
-- Update local Kubernetes context (`aws_update_kubeconfig`).
-
-👉 **Read the full [MCP Setup & Tool Reference Guide](docs/MCP_GUIDE.md)**.
+Use the [MCP integration guide](docs/MCP_GUIDE.md) to connect an agent over stdio, recover expired credentials, and inspect available tools. Profile selection stays within the MCP server.
 
 ---
 

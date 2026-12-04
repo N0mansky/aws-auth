@@ -11,13 +11,18 @@ from aws_auth.credentials_manager import CredentialsManager
 from aws_auth.caller_identity import get_caller_identity
 from aws_auth.ec2_manager import EC2Manager
 from aws_auth.eks_manager import EKSManager
-from aws_auth.credential_service import ensure_profile_credentials
+from aws_auth.credential_service import LoginRequiredError, ensure_profile_credentials
 from aws_auth.aws_session import resolve_profile, resolve_region
 
-logger = logging.getLogger(__name__)
-
-# Initialize MCP Server
-mcp_server = MCPServer("aws-auth")
+mcp_server = MCPServer(
+    "aws-auth",
+    instructions=(
+        "For aws-auth managed profiles, call aws_ensure_credentials with the same profile "
+        "after an AWS ExpiredToken or ExpiredTokenException. Retry the failed operation "
+        "once after success. For shell commands use aws-auth exec --profile PROFILE -- COMMAND. "
+        "If terminal login is required, ask the user to run aws-auth for the same account and role."
+    ),
+)
 _selected_profile: Optional[str] = None
 
 
@@ -29,11 +34,10 @@ def _profile(profile_name=None):
 def aws_list_profiles() -> Dict[str, Any]:
     """List all available local AWS profiles, current active default profile, and configured regions."""
     cm = CredentialsManager()
-    existing_profiles = list(cm.get_existing_profiles())
     default_profile = cm.get_default_profile_name()
     
     profiles_info = {}
-    for profile in existing_profiles:
+    for profile in cm.get_existing_profiles():
         info = cm.get_profile_info(profile)
         profiles_info[profile] = {
             "region": info.get("region", "us-east-1") if info else "us-east-1",
@@ -56,11 +60,11 @@ def aws_switch_profile(profile_name: str) -> Dict[str, Any]:
         profile_name: Name of the AWS profile to use in subsequent tool calls.
     """
     cm = CredentialsManager()
-    existing_profiles = cm.get_existing_profiles()
     if not cm.profile_exists(profile_name):
+        existing_profiles = sorted(cm.get_existing_profiles())
         return {
             "success": False,
-            "error": f"Profile '{profile_name}' not found. Available profiles: {list(existing_profiles)}"
+            "error": f"Profile '{profile_name}' not found. Available profiles: {existing_profiles}"
         }
     
     global _selected_profile
@@ -93,7 +97,7 @@ def aws_get_caller_identity(profile_name: Optional[str] = None) -> Dict[str, Any
         return {
             "success": False,
             "profile": profile_name or "default",
-            "error": "Could not retrieve caller identity. Credentials may be missing, invalid, or expired."
+            "error": "Could not retrieve caller identity. If credentials expired, call aws_ensure_credentials for the same profile."
         }
 
 
@@ -136,7 +140,7 @@ def aws_get_session_env(profile_name: Optional[str] = None, include_credentials:
 
 @mcp_server.tool()
 def aws_ensure_credentials(profile_name: Optional[str] = None) -> Dict[str, Any]:
-    """Check if AWS credentials are valid, and automatically refresh using cached SSO refresh token if expired.
+    """Recover from AWS ExpiredToken errors: renew the same profile noninteractively and verify with STS.
     
     Args:
         profile_name: AWS profile name (defaults to the selected or active profile).
@@ -157,9 +161,18 @@ def aws_ensure_credentials(profile_name: Optional[str] = None) -> Dict[str, Any]
         else:
             return {
                 "success": False,
-                "status": "expired_requires_login",
-                "message": "SSO token expired and cannot be refreshed automatically. Run 'aws-auth' in terminal to log in via browser."
+                "status": "identity_unverified",
+                "profile": target_profile,
+                "message": "Could not verify the profile with STS; SSO expiration is not confirmed."
             }
+    except LoginRequiredError as exc:
+        return {
+            "success": False,
+            "status": "expired_requires_login",
+            "profile": target_profile,
+            "error": str(exc),
+            "message": "Ask the user to run aws-auth in a terminal for the same account and role.",
+        }
     except Exception as e:
         return {
             "success": False,
